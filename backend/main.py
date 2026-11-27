@@ -165,7 +165,7 @@ async def analyze(request: Request):
             if ENABLE_RAG and not images and (
                 classification == "unknown"
                 or (classification == "agricultural" and (
-                    retrieval != "success" or not filtered_rag_result
+                    retrieval == "failed" or (retrieval == "success" and not filtered_rag_result)
                 ))
             ):
                 # Operational notices are not factual model answers: leave memory untouched.
@@ -208,6 +208,22 @@ async def analyze(request: Request):
                         query=user_prompt,
                         history=memory.load_memory_variables({}).get("history", []),
                         rag_result=filtered_rag_result,
+                    )
+                if ENABLE_RAG and not images and classification == "agricultural" and retrieval == "empty":
+                    notice = (
+                        "No matching references were found in the knowledge base. The following "
+                        "is general guidance, not a verified knowledge-base answer.\n\n"
+                        "知识库中未找到匹配的参考资料。以下仅为一般性建议，并非经知识库验证的回答。\n\n"
+                    )
+                    full_response += notice
+                    yield generate_sse_data(notice)
+                    prompt += (
+                        "\n\nThe knowledge-base search succeeded but returned no matching references. "
+                        "Provide cautious general guidance only, not a verified knowledge-base answer. "
+                        "Do not invent citations or claim any sources were retrieved, including from "
+                        "earlier conversation. Avoid confident diagnoses and specific pesticide "
+                        "application instructions (products, doses, timing, or mixing). Explain "
+                        "uncertainty and ask for relevant details or recommend local expert advice."
                     )
                 print("prompt------------------", prompt)
                 inside_think = False

@@ -41,6 +41,21 @@ class OllamaModelTests(unittest.IsolatedAsyncioTestCase):
                     if streaming:
                         self.assertTrue(result[-1]['done'])
 
+    async def test_optional_structured_format_payload(self):
+        schema = {'type': 'object', 'properties': {'related': {'type': 'boolean'}},
+                  'required': ['related'], 'additionalProperties': False}
+        factory = httpx.AsyncClient
+        def handler(request):
+            payload = json.loads(request.content)
+            self.assertEqual(payload['format'], schema)
+            self.assertFalse(payload['stream'])
+            self.assertEqual(payload['options'], {'num_ctx': 8192, 'temperature': 0.2})
+            return httpx.Response(200, json={'response': '{"related":true}'})
+        with patch.object(models.httpx, 'AsyncClient', side_effect=lambda **kw: factory(
+            transport=httpx.MockTransport(handler), **kw)):
+            response = await models.generate_with_ollama('classify', response_format=schema)
+        self.assertEqual(json.loads(response['response']), {'related': True})
+
     async def test_complete_useful_error_without_request_payload(self):
         detail = 'request (4154 tokens) exceeds the available context size (4096 tokens), try increasing it'
         for streaming in (False, True):

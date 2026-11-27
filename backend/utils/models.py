@@ -32,12 +32,16 @@ async def generate_with_ollama(
     image=[],
     host=SERVER_INFO["host"],
     port=SERVER_INFO["port"],
+    response_format=None,
 ):
     url = f"http://{host}:{port}/api/generate"
     payload = {
         "model": model, "prompt": prompt, "images": image, "stream": False,
         "options": {"num_ctx": 8192, "temperature": 0.2},
     }
+
+    if response_format is not None:
+        payload["format"] = response_format
 
     try:
         async with httpx.AsyncClient(timeout=None) as client:

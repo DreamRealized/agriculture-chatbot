@@ -14,11 +14,24 @@ from utils.user_memory import UserMemoryManager
 
 class RagTests(unittest.IsolatedAsyncioTestCase):
     async def test_classifier_decisions(self):
-        for reply in ('yes', ' YES ', '<think>reason</think>yes', 'no', '__NO_RELATION__', 'yes.', 'maybe', ''):
-            with self.subTest(reply=reply), patch.object(rag, 'generate_with_ollama', AsyncMock(return_value={'response': reply})):
-                events = [e async for e in rag.run_rag_analyzing('question')]
-                expected = 'rag_searching' if reply in ('yes', ' YES ', '<think>reason</think>yes') else ('rag_no_relation' if reply in ('no', '__NO_RELATION__') else 'rag_unknown')
-                self.assertIn(expected, events[-1])
+        for reply, related in (( ' {"related": true} \n', True),
+                               ('{\n  "related" : false\n}', False)):
+            with self.subTest(reply=reply), patch.object(
+                rag, 'generate_with_ollama', AsyncMock(return_value={'response': reply})
+            ) as classifier:
+                events = [e async for e in rag.run_rag_analyzing('水稻病害怎么办？')]
+                self.assertIn('rag_searching' if related else 'rag_no_relation', events[-1])
+                self.assertEqual(classifier.call_args.kwargs['response_format'], rag.RAG_CLASSIFICATION_SCHEMA)
+
+    async def test_invalid_json_and_unexpected_decisions(self):
+        for reply in ('是', '否', '有关', '无关', 'yes', 'no', '__NO_RELATION__',
+                      '```json\n{"related":true}\n```', '{bad', '{}', '[]', 'null',
+                      '{"related":"是"}', '{"related":"true"}', '{"related":1}',
+                      '{"related":null}', '{"related":true,"reason":"农业"}'):
+            with self.subTest(reply=reply), patch.object(
+                rag, 'generate_with_ollama', AsyncMock(return_value={'response': reply})
+            ), self.assertRaises(ValueError):
+                [e async for e in rag.run_rag_analyzing('question')]
 
     async def test_malformed_classifier_responses(self):
         for reply in (None, [], {}, {'response': None}, {'response': 1}):
@@ -52,7 +65,7 @@ class RagTests(unittest.IsolatedAsyncioTestCase):
 
 
 class EndpointTests(unittest.TestCase):
-    def send(self, enabled=True, images=None, decision='yes', failure=None, results=None, fallback=False):
+    def send(self, enabled=True, images=None, decision='{"related":true}', failure=None, results=None, fallback=False):
         calls, requests = [], []
         real_client = httpx.AsyncClient
         classifier = AsyncMock(return_value={'response': decision})
@@ -106,7 +119,9 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(len(notices), 1)
             self.assertTrue(notices[0].startswith("I couldn't"))
         else:
-            self.assertEqual(memory.history[-1]['output'], 'General answer.')
+            self.assertTrue(memory.history[-1]['output'].endswith('General answer.'))
+            if enabled and not images and decision == '{"related":true}' and not results:
+                self.assertIn('not a verified knowledge-base answer', memory.history[-1]['output'])
         return (calls[0] if calls else None), requests, classifier, response.text
 
     def test_disabled_and_image_bypass(self):
@@ -117,18 +132,26 @@ class EndpointTests(unittest.TestCase):
             self.assertEqual(call['model'], 'qwen2.5vl:7b' if kwargs.get('images') else main.OLLAMA_TEXT_MODEL)
 
     def test_confirmed_general_questions(self):
-        for decision in ('no', '__NO_RELATION__'):
-            call, requests, _, _ = self.send(decision=decision)
-            self.assertEqual(requests, [])
-            self.assertNotIn('Retrieved reference material (', call['prompt'])
+        call, requests, _, text = self.send(decision='{"related":false}')
+        self.assertEqual(requests, [])
+        self.assertNotIn('Retrieved reference material (', call['prompt'])
+        self.assertNotIn('not a verified knowledge-base answer', text)
 
-    def test_unknown_and_empty_results(self):
-        for decision in ('yes', 'unexpected', 'yes.', ''):
+    def test_empty_results_generate_labeled_general_guidance(self):
+        call, requests, _, text = self.send()
+        self.assertEqual(len(requests), 1)
+        self.assertIn('No matching references were found', text)
+        self.assertIn('not a verified knowledge-base answer', text)
+        self.assertIn('Avoid confident diagnoses and specific pesticide', call['prompt'])
+        self.assertIn('Do not invent citations', call['prompt'])
+        self.assertNotIn('Retrieved reference material (', call['prompt'])
+
+    def test_unknown_classifications(self):
+        for decision in ('是', '否', 'unexpected', '{"related":"true"}', ''):
             with self.subTest(decision=decision):
                 _, requests, _, text = self.send(decision=decision, fallback=True)
-                self.assertEqual(len(requests), int(decision == 'yes'))
-                expected = 'retrieve usable agricultural references' if decision == 'yes' else 'determine whether'
-                self.assertIn(expected, text)
+                self.assertEqual(requests, [])
+                self.assertIn('determine whether', text)
 
     def test_grounding_metadata(self):
         call, requests, _, _ = self.send(results=[{'title': 'Title', 'content': 'verified fact', 'page_content': 'verified fact', 'page_title': 'Title', 'id': 'point-123', 'score': 0.8, 'source_filename': 'source.json'}])
@@ -149,13 +172,13 @@ class EndpointTests(unittest.TestCase):
         def notice(text):
             events = [json.loads(line[6:]) for line in text.splitlines() if line.startswith('data: ')]
             return [e['token'] for e in events if e['type'] == 'delta' and not e['token'].startswith('loading:')]
-        empty = self.send(fallback=True)[-1]
         outage = self.send(fallback=True, failure='503')[-1]
-        self.assertEqual(notice(empty), notice(outage))
+        timeout = self.send(fallback=True, failure="read_timeout")[-1]
+        self.assertEqual(notice(timeout), notice(outage))
         unknown = self.send(fallback=True, decision='maybe')[-1]
         failed = self.send(fallback=True, failure='classification')[-1]
         self.assertEqual(notice(unknown), notice(failed))
-        self.assertNotEqual(notice(empty), notice(unknown))
+        self.assertNotEqual(notice(outage), notice(unknown))
 
     def test_image_only_references_do_not_enable_unsupported_text_answer(self):
         self.send(fallback=True, results=[{'title': 'Photo', 'image': 'photo.png'}])

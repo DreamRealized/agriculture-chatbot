@@ -127,16 +127,26 @@ The RAG URL is configured in `backend/config.jsonc` (`http://localhost:8100`).
 RAG and MCP remain disabled by default. Image chat bypasses RAG and uses the
 existing Ollama vision model independently of CLIP.
 
-With RAG enabled, explicit `yes` classification retrieves agricultural references;
-explicit `no` or `__NO_RELATION__` continues normal general chat. Unknown/malformed
-classification or classification failure returns a deterministic retry notice.
-Agricultural requests with empty, invalid, timed-out, or failed retrieval return a
-deterministic knowledge-unavailable notice, without model generation or citations.
-Only usable text references permit grounded Qwen generation. These operational
-notices leave conversation memory unchanged. SSE retains `delta` events and exactly
-one `done` on these paths. RAG-disabled text chat and image chat keep their existing
-behavior. References retain source metadata in prompts without duplicate content
-aliases; the public search response remains backward compatible.
+With RAG enabled, the classifier uses Ollama `/api/generate` structured output
+(`format` JSON schema), requiring exactly `{"related": true}` or
+`{"related": false}` with a boolean value. Related questions retrieve agricultural
+references; unrelated questions continue normal general chat. Invalid JSON,
+unexpected fields/types, or classification failure returns a deterministic retry
+notice; free-form yes/no or Chinese judgment words are not interpreted.
+
+Usable text references permit grounded Qwen generation. Successful but empty
+retrieval continues generation with a visible bilingual notice that the answer is
+general guidance, not a verified knowledge-base answer. The prompt prohibits
+invented citations, confident diagnoses, and specific pesticide application
+instructions. The notice is retained with the answer in memory to preserve its
+unverified status. Invalid, timed-out, or failed retrieval instead returns a
+deterministic knowledge-unavailable notice without answer generation or memory
+updates. Image-only references still do not ground a text answer. SSE retains
+`delta` events and exactly one `done` on these paths. RAG-disabled text chat and
+image chat keep their existing behavior. References retain source metadata in
+prompts without duplicate content aliases; the public search response remains
+backward compatible. An Ollama version supporting JSON-schema `format` is required
+for classification; a server rejection follows the conservative failure path.
 
 ## Tests and limitations
 
@@ -152,7 +162,9 @@ Classification is model-based and examines the current message, not a contextual
 query rewrite. False classifications and missed relevant chunks remain possible.
 Grounding improves evidence but does not guarantee factual answers. Unknown
 requests conservatively receive a retry notice even if they were general questions.
-Fallback notices are bilingual English/Chinese and are not persisted in memory.
+Deterministic failure notices are bilingual English/Chinese and are not persisted
+in memory. Empty-result guidance is model-generated; prompt restrictions cannot
+guarantee factual correctness or perfect compliance.
 Image retrieval retains legacy agricultural follow-up logic; real CLIP inference
 has not been validated in this text-only phase. Model inference/database calls in
 the RAG API are synchronous and can block concurrent requests.

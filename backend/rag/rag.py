@@ -1,14 +1,20 @@
 import asyncio
+import json
 from typing import Optional
 
 import httpx
 from env import OLLAMA_TEXT_MODEL
 from utils.promptsArchive import get_rag_analysis_prompt
 from utils.models import generate_with_ollama
-from utils.utils import clean_message
 from utils.load_config import global_config
 
 SUB_DOMAIN = "/search"
+RAG_CLASSIFICATION_SCHEMA = {
+    "type": "object",
+    "properties": {"related": {"type": "boolean"}},
+    "required": ["related"],
+    "additionalProperties": False,
+}
 RAG_CLASSIFICATION_TIMEOUT = 60.0
 RAG_HTTP_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=10.0, pool=5.0)
 
@@ -21,19 +27,20 @@ async def run_rag_analyzing(text: str, images: Optional[str] = None, top_k: int 
             model="qwen2.5vl:7b" if images else OLLAMA_TEXT_MODEL,
             prompt=prompt,
             image=images,
+            response_format=RAG_CLASSIFICATION_SCHEMA,
         ),
         timeout=RAG_CLASSIFICATION_TIMEOUT,
     )
     if not isinstance(llm_reply, dict) or not isinstance(llm_reply.get("response"), str):
         raise ValueError("Invalid RAG classification response")
-    decision = clean_message(llm_reply["response"]).strip().casefold()
-    # Accept only the explicit affirmative; no, legacy sentinels, and surprises skip.
-    if decision == "yes":
+    decision = json.loads(llm_reply["response"])
+    if (not isinstance(decision, dict) or set(decision) != {"related"}
+            or type(decision["related"]) is not bool):
+        raise ValueError("RAG classification must contain only a boolean related field")
+    if decision["related"]:
         yield "loading: rag_searching \n\n"
-    elif decision in ("no", "__no_relation__"):
-        yield "loading: rag_no_relation \n\n"
     else:
-        yield "loading: rag_unknown \n\n"
+        yield "loading: rag_no_relation \n\n"
 
 
 def validate_rag_results(results):
